@@ -39,8 +39,8 @@
     {
       "name": "cyberchick-hooks",
       "source": "./plugins/cyberchick-hooks",
-      "version": "0.1.0",
-      "description": "个人 hooks：tool-ledger（记录输入和工具调用到 /tmp）、caffeinate（会话期间防休眠）"
+      "version": "0.2.0",
+      "description": "个人 hooks：caffeinate（会话期间防休眠）"
     },
     {
       "name": "mac-notify",

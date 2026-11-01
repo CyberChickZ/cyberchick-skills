@@ -25,7 +25,7 @@ codex plugin add <插件名>@cyberchick-skills
 | `council` | 多代理盲审，防附和 | ✓ |
 | `xiaohongshu` | 小红书抓取和视频转录，需要本机 [Spider_XHS](https://github.com/cv-cat/Spider_XHS) | ✓ |
 | `checkpoint` | 把对话结论存进项目 memory、按需召回 | ✗ |
-| `cyberchick-hooks` | 记录工具调用日志；会话期间防休眠 | ✓ |
+| `cyberchick-hooks` | 会话期间防休眠 | ✓ |
 
 ## 目录
 

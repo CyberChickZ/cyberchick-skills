@@ -1,5 +1,5 @@
 {
-  "description": "tool-ledger + caffeinate",
+  "description": "caffeinate",
   "hooks": {
     "SessionStart": [
       {
@@ -17,48 +17,6 @@
           {
             "type": "command",
             "command": "PID_FILE=/tmp/claude_caffeinate_$PPID.pid; [ -f \"$PID_FILE\" ] && kill $(cat \"$PID_FILE\") 2>/dev/null; rm -f \"$PID_FILE\""
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/tool-ledger.py\""
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/tool-ledger.py\""
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/tool-ledger.py\""
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/tool-ledger.py\""
           }
         ]
       }
