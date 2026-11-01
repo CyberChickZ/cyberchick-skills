@@ -99,7 +99,7 @@ AI-written rules
 Find the original text
   verify                       check every rule: where it matches in the last requests, before/after, and how many replacements the proxy actually made
   capture                      show the system prompt and injected content actually sent in the last request (before rewriting), and save it to a file
-  capture --raw                the last request exactly as sent: every HTTP header + the whole JSON body (outlined; full copy saved to a file)
+  capture --raw                compare the received request with every upstream attempt (bodies + HTTP statuses)
 
 Rules
   "find" "replace" [options]   add a rule, effective from the next request ("add" is optional)
@@ -145,7 +145,7 @@ AI 编写
 找原文
   verify                       逐条检查规则：在上一次请求里命中哪里、改前改后，以及 proxy 实际替换了几处
   capture                      显示上一次实际发出去的 system prompt 和注入内容（替换前），并存成文件
-  capture --raw                原样的上一次请求：全部 HTTP 头 + 整个 JSON body（按结构列出，完整内容存成文件）
+  capture --raw                对比收到的请求与每次上游发送尝试（body + HTTP 状态）
 
 规则
   "原文" "替换" [选项]          加一条规则，下一次请求生效（add 可省略）
@@ -781,10 +781,21 @@ def capture_raw(agent):
         json.dump({"method": rec["method"], "path": rec["path"], "time": rec["time"], "headers": dict(rec["headers"]),
                    "body": body if body is not None else rec["body"]}, f, ensure_ascii=False, indent=2)
     files = [stem + ".json"]
-    if rec.get("sent"):
-        with open(stem + "-sent.json", "w") as f:
-            json.dump(json.loads(rec["sent"]), f, ensure_ascii=False, indent=2)
-        files.append(stem + "-sent.json")
+    attempts = rec.get("attempts") or ([{"body": rec["sent"], "status": None, "reason": ""}] if rec.get("sent") else [])
+    if attempts:
+        forwarded_path = stem + "-forwarded.json"
+        with open(forwarded_path, "w") as f:
+            forwarded_attempts = []
+            for attempt in attempts:
+                try:
+                    forwarded_body = json.loads(attempt["body"])
+                except (TypeError, json.JSONDecodeError):
+                    forwarded_body = attempt["body"]
+                forwarded_attempts.append({"status": attempt.get("status"), "reason": attempt.get("reason"),
+                                           "body": forwarded_body})
+            json.dump({"method": rec["method"], "path": rec["path"], "attempts": forwarded_attempts}, f,
+                      ensure_ascii=False, indent=2)
+        files.append(forwarded_path)
     if not res.get("matched"):
         print(L("⚠ No record for this session; showing the most recent --yrb session's request instead\n",
                 "⚠ 没找到当前会话的记录，下面是最近一个 --yrb 会话的请求\n"))
@@ -793,9 +804,15 @@ def capture_raw(agent):
     print(raw_outline(rec, body) if isinstance(body, dict) else rec["body"][:2000])
     print("\n" + L("Full request (every header + the whole JSON body): ", "完整请求（全部请求头 + 整个 JSON body）：") + files[0])
     if len(files) > 1:
-        print(L("What was actually forwarded after your rules: ", "按规则替换后实际转发出去的 body：") + files[1])
+        print(L("Proxy-to-upstream attempts (body and HTTP response status): ", "proxy 发往上游的请求尝试（body 和 HTTP 响应状态）：") + files[1])
+        for i, attempt in enumerate(attempts, 1):
+            status = attempt.get("status")
+            label = f"HTTP {status}" if status is not None else "response unavailable"
+            if i < len(attempts):
+                label += L(" (rejected; followed by retry)", "（被拒绝，随后重试）")
+            print(f"  [{i}] {label}")
     else:
-        print(L("No rule changed this request, so it was forwarded exactly as above.", "没有规则改到这次请求，转发出去的和上面完全一样。"))
+        print(L("No upstream attempt was recorded for this request.", "这次请求没有记录到上游发送尝试。"))
 
 
 def capture(args=()):

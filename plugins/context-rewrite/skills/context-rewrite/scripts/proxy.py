@@ -346,6 +346,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         replaced = None
         original = data
+        raw = None
         if data and self.command == "POST" and path.startswith("/v1/messages") and not path.endswith("count_tokens"):
             raw = record_raw(self.command, self.path, self.headers, data)
             try:
@@ -379,8 +380,17 @@ class Handler(BaseHTTPRequestHandler):
             if body:
                 h["Content-Length"] = str(len(body))
             c = Conn(UPSTREAM.hostname, UPSTREAM.port, timeout=900)
+            attempt = None
+            if raw is not None:
+                attempt = {"body": (body or b"").decode("utf-8", "replace"), "status": None, "reason": ""}
+                raw.setdefault("attempts", []).append(attempt)
+                raw["sent"] = attempt["body"]
             c.request(self.command, UPSTREAM.path.rstrip("/") + self.path, body=body or None, headers=h)
-            return c, c.getresponse()
+            response = c.getresponse()
+            if attempt is not None:
+                attempt["status"] = response.status
+                attempt["reason"] = response.reason
+            return c, response
 
         try:
             conn, resp = send(data)
