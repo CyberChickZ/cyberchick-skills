@@ -1,0 +1,10 @@
+{
+  "name": "iterm-snap",
+  "version": "1.0.0",
+  "description": "保存并恢复整套 iTerm2 窗口/标签/分屏布局，连同每个 pane 的 cwd、标签颜色和正在跑的 Claude Code 会话（在原目录重开 claude agents 选择界面）。",
+  "author": {
+    "name": "CyberChickZ",
+    "url": "https://github.com/CyberChickZ"
+  },
+  "license": "MIT"
+}

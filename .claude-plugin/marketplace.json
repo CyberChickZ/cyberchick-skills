@@ -47,6 +47,12 @@
       "source": "./plugins/mac-notify",
       "version": "0.8.5",
       "description": "有时效的待你操作（输密码、登录、授权）时设提醒：可延迟、可自动升级（通知→边缘闪光→晃屏），你回消息或点通知即取消。"
+    },
+    {
+      "name": "iterm-snap",
+      "source": "./plugins/iterm-snap",
+      "version": "1.0.0",
+      "description": "保存并恢复整套 iTerm2 窗口/标签/分屏布局，连同每个 pane 的 cwd、标签颜色和正在跑的 Claude Code 会话（在原目录重开 claude agents 选择界面）。"
     }
   ]
 }
