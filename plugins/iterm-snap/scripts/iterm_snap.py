@@ -39,27 +39,58 @@ def perm_flags(argv):
     return out
 
 
-def session_cwd(pid):
+def session_info(pid):
+    """从 ~/.claude/sessions/<pid>.json 取 (sessionId, cwd)，transcript 不在就不认。"""
     f = CLAUDE_SESSIONS / f"{pid}.json"
-    if f.exists():
-        try:
-            return json.loads(f.read_text()).get("cwd")
-        except (json.JSONDecodeError, OSError):
-            pass
-    return None
+    if not f.exists():
+        return None, None
+    try:
+        info = json.loads(f.read_text())
+    except (json.JSONDecodeError, OSError):
+        return None, None
+    sid = info.get("sessionId")
+    if sid and not list(HOME.glob(f".claude/projects/*/{sid}.jsonl")):
+        sid = None
+    return sid, info.get("cwd")
 
 
 def resolve_claude(tty):
-    """pane 上在跑 claude 就记一笔，但不记具体 session id。
+    """pane 上在跑 claude 就记一笔。
 
-    `claude --resume <id>` 恢复后沿用同一个 sessionId，快照里会出现重复 id，
-    restore 时多个 pane 并发 resume 同一会话会失败，而且会自我复制越滚越多。
-    所以统一恢复成 `claude agents` 选择界面，由人来挑。
+    mode=resume 要带 session id；拿不到就退成 mode=agents（选择界面），
+    绝不退成"只 cd"——那会让 pane 静默变空。
     """
     pid, argv = tty_claude(tty)
     if not argv:
         return None
-    return {"mode": "agents", "flags": perm_flags(argv[1:]), "cwd": session_cwd(pid)}
+    flags = perm_flags(argv[1:])
+    if argv[1:2] == ["agents"]:
+        return {"mode": "agents", "flags": flags, "cwd": shell_cwd(pid)}
+    sid, cwd = session_info(pid)
+    if sid:
+        return {"mode": "resume", "session_id": sid, "flags": flags, "cwd": cwd}
+    return {"mode": "agents", "flags": flags, "cwd": cwd or shell_cwd(pid)}
+
+
+def dedupe_resume(windows):
+    """同一个 sessionId 只允许第一个 pane 去 resume。
+
+    claude --resume <id> 恢复后沿用同一个 sessionId，所以重复 id 会在快照里
+    自我复制；多个 pane 并发 resume 同一会话必失败。重复的降级成选择界面。
+    """
+    seen, dropped = set(), 0
+    for w in windows:
+        for t in w["tabs"]:
+            for p in t["panes"]:
+                c = p.get("claude")
+                if not c or c["mode"] != "resume":
+                    continue
+                if c["session_id"] in seen:
+                    p["claude"] = {"mode": "agents", "flags": c["flags"], "cwd": c["cwd"]}
+                    dropped += 1
+                else:
+                    seen.add(c["session_id"])
+    return dropped
 
 
 def shell_cwd(pid):
@@ -93,13 +124,19 @@ async def save(connection):
                 panes.append({"name": s.name, "cwd": cwd, "color": color, "claude": claude})
             tabs.append({"title": title or None, "panes": panes})
         windows.append({"tabs": tabs})
+    dropped = dedupe_resume(windows)
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
     data = json.dumps({"saved_at": time.strftime("%F %T"), "windows": windows}, ensure_ascii=False, indent=2)
     (SNAP_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}.json").write_text(data)
     (SNAP_DIR / "latest.json").write_text(data)
     n_tabs = sum(len(w["tabs"]) for w in windows)
-    n_claude = sum(1 for w in windows for t in w["tabs"] for p in t["panes"] if p["claude"])
-    print(f"saved {len(windows)} windows, {n_tabs} tabs, {n_claude} claude sessions -> {SNAP_DIR/'latest.json'}")
+    panes = [p for w in windows for t in w["tabs"] for p in t["panes"] if p["claude"]]
+    n_resume = sum(1 for p in panes if p["claude"]["mode"] == "resume")
+    msg = f"saved {len(windows)} windows, {n_tabs} tabs, {len(panes)} claude panes ({n_resume} auto-resume"
+    msg += f", {len(panes) - n_resume} picker)" if len(panes) != n_resume else ")"
+    if dropped:
+        msg += f"  [{dropped} 个 pane 和别人共用同一个 session，已降级成选择界面]"
+    print(f"{msg} -> {SNAP_DIR/'latest.json'}")
 
 
 def pane_command(pane):
@@ -109,7 +146,11 @@ def pane_command(pane):
     if cwd:
         cmd.append(f"cd {shlex.quote(cwd)}")
     if c:
-        cmd.append(("claude agents " + " ".join(map(shlex.quote, c.get("flags", [])))).rstrip())
+        flags = " ".join(map(shlex.quote, c.get("flags", [])))
+        if c["mode"] == "resume":
+            cmd.append(f"claude {flags} --resume {c['session_id']}".replace("  ", " "))
+        else:
+            cmd.append(("claude agents " + flags).rstrip())
     return " && ".join(cmd)
 
 
