@@ -21,10 +21,12 @@
       "sde intern"
     ],
     "track_order": [
-      "FDE",
-      "Robotics",
+      "Research",
+      "AIInfra",
       "MLE",
-      "SDE"
+      "Robotics",
+      "SDE",
+      "FDE"
     ],
     "notes": {}
   }

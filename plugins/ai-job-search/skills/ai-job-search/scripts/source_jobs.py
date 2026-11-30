@@ -20,12 +20,15 @@ URL = {
 }
 
 TRACKS = [
+    ("Research", r"research (engineer|scientist)|\b(ml|ai|machine learning|llm|robotics?) researcher|research,? (engineer|scientist)|member of (the )?technical staff.*research"),
+    ("AIInfra", r"\b(inference|serving)\b|\b(ml|ai|llm|gpu|model|training|serving|machine learning)\b.{0,25}\b(infra\w*|platform|systems?|performance|runtime|compilers?|kernels?)\b|\b(cuda|triton|kernels?|compilers?)\b|ml systems|accelerat"),
     ("FDE", r"forward[- ]deployed|deployed engineer|solutions? engineer|applied ai (engineer|architect)|customer engineer|field engineer"),
     ("Robotics", r"robot|embodied|\bvla\b|manipulation|locomotion|humanoid|simulation|autonomy|autonomous|perception|motion planning"),
     ("MLE", r"machine learning|\bml\b|\bai\b|artificial intelligence|applied scientist|\bllm|genai|generative|research (engineer|scientist)|computer vision|deep learning|inference|training|post-training|pretraining|model"),
     ("SDE", r"software (development )?engineer|\bsde\b|\bswe\b|developer|full[- ]?stack|back[- ]?end|front[- ]?end|platform engineer|infrastructure engineer"),
 ]
 SENIOR = re.compile(r"\b(senior|sr\.?|staff|principal|lead|manager|director|head of|vp|vice president|distinguished|fellow|iii|iv|v)\b", re.I)
+SENIOR_NUM = re.compile(r"\b(engineer|scientist|developer|architect)\s*[3-9]\b|\(?\bl[4-9]\b\)?|\blevel\s*[4-9]\b|\bpmts\b|\blmts\b|\bsmts\b", re.I)
 JUNIOR_BASE = r"new grad|university grad|graduate|early career|entry|junior|intern|co-?op|\bi\b|residency|apprentice"
 NON_ENG = re.compile(r"account (executive|manager)|\bsales\b|strategist|creative|technician|recruit|talent|marketing|designer|counsel|legal|operations|partnerships?|success|support|business development|\bgtm\b|evangelist|advocate|writer\b|analyst|program manager|product manager|assembly", re.I)
 PHD_TITLE = re.compile(r"ph\.?d", re.I)
@@ -41,7 +44,8 @@ GRAD_LATE_RX = r"graduat\w*[^.]{{0,40}}\b(december|dec\.?|fall|winter|spring|may
 # 个人偏好全部来自本机 config.json 的 filters，这里的默认值是「不过滤」
 F = {"skip": {}, "hard_flags": [], "soft_flags": [], "grad_late_years": [], "junior_years": [],
      "location_allow": None, "location_deny": None, "amazon_country": "USA",
-     "amazon_queries": ["software development engineer new grad", "sde intern", "applied scientist", "machine learning engineer"], "track_order": [t for t, _ in TRACKS], "notes": {}}
+     "amazon_queries": ["software development engineer new grad", "sde intern", "applied scientist", "machine learning engineer"], "track_order": [t for t, _ in TRACKS], "notes": {},
+     "bigco_queries": ["new grad", "new college grad", "university graduate", "early career", "entry level", "machine learning", "research engineer", "software engineer"]}
 F.update(config().get("filters", {}))
 if F["grad_late_years"]:
     FLAGS.append(("GRAD_LATE", GRAD_LATE_RX.format(years="|".join(map(str, F["grad_late_years"])))))
@@ -88,7 +92,172 @@ def fetch_amazon():
     return list(out.values())
 
 
+BROWSER = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+           "Accept-Language": "en-US", "Accept": "application/json"}
+
+
+def http(u, data=None, headers=None, opener=None, raw=False, tries=4):
+    h = {**BROWSER, **(headers or {})}
+    if data is not None and not isinstance(data, bytes):
+        data = json.dumps(data).encode(); h["Content-Type"] = "application/json"
+    for i in range(tries):
+        try:
+            r = (opener or urllib.request.build_opener()).open(urllib.request.Request(u, data=data, headers=h), timeout=40)
+            b = r.read().decode("utf8", "ignore")
+            return (r, b) if raw else json.loads(b)
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or i == tries - 1:
+                raise
+            time.sleep(5 * 2 ** i)
+
+
+def _ago(s):
+    s = (s or "").lower()
+    if "today" in s: n = 0
+    elif "yesterday" in s: n = 1
+    else:
+        m = re.search(r"(\d+)\+?\s*days?", s); n = int(m.group(1)) + (1 if "+" in s else 0) if m else 99
+    return (dt.date.today() - dt.timedelta(days=n)).isoformat()
+
+
+def fetch_workday(entry, days):
+    tenant, wd, site, name = (entry.split("|") + [""])[:4]
+    base = f"https://{tenant}.{wd}.myworkdayjobs.com"
+    hdr = {"Origin": base, "Referer": f"{base}/{site}"}
+    api = f"{base}/wday/cxs/{tenant}/{site}"
+    out = {}
+    for q in F["bigco_queries"]:
+        for off in range(0, 100, 20):
+            try:
+                d = http(f"{api}/jobs", {"appliedFacets": {}, "limit": 20, "offset": off, "searchText": q}, hdr)
+            except Exception as e:
+                print(f"  ! workday:{tenant} {q}: {e}", file=sys.stderr); break
+            js = d.get("jobPostings") or []
+            for j in js:
+                if j.get("externalPath"):
+                    out[j["externalPath"]] = dict(j, _api=api, _hdr=hdr, _base=f"{base}/{site}", _name=name or tenant)
+            if len(js) < 20 or all(_ago(j.get("postedOn")) < (dt.date.today() - dt.timedelta(days=days)).isoformat() for j in js):
+                break
+            time.sleep(0.5)
+        time.sleep(0.5)
+    return list(out.values())
+
+
+def _apple_session():
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(__import__("http.cookiejar").cookiejar.CookieJar()))
+    r, _ = http("https://jobs.apple.com/api/v1/CSRFToken", opener=op, raw=True)
+    return op, {"x-apple-csrf-token": r.headers.get("x-apple-csrf-token") or "", "Origin": "https://jobs.apple.com", "Referer": "https://jobs.apple.com/en-us/search"}
+
+
+def fetch_apple(days):
+    cutoff = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    try:
+        op, hdr = _apple_session()
+    except Exception as e:
+        print(f"  ! apple: {e}", file=sys.stderr); return []
+    out = []
+    for page in range(1, 60):
+        try:
+            d = http("https://jobs.apple.com/api/v1/search", {"query": "", "filters": {"locations": ["postLocation-USA"]}, "page": page, "locale": "en-us",
+                     "sort": "newest", "format": {"longDate": "MMMM D, YYYY", "mediumDate": "MMM D, YYYY"}}, hdr, opener=op)
+        except Exception as e:
+            print(f"  ! apple p{page}: {e}", file=sys.stderr); break
+        js = d.get("res", {}).get("searchResults") or []
+        for j in js:
+            try:
+                j["_posted"] = dt.datetime.strptime(j.get("postingDate", ""), "%b %d, %Y").strftime("%Y-%m-%d")
+            except ValueError:
+                j["_posted"] = ""
+            j["_sess"] = (op, hdr)
+        out += js
+        if not js or max(j["_posted"] or "0" for j in js) < cutoff:
+            break
+        time.sleep(0.4)
+    return out
+
+
+def fetch_google(days):
+    cutoff = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    out = []
+    for page in range(1, 15):
+        try:
+            _, b = http(f"https://www.google.com/about/careers/applications/jobs/results?location=United%20States&target_level=EARLY&sort_by=date&page={page}", raw=True)
+        except Exception as e:
+            print(f"  ! google p{page}: {e}", file=sys.stderr); break
+        m = re.search(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel: \{\}\}\);</script>", b, re.S)
+        js = (json.loads(m.group(1))[0] or []) if m else []
+        out += js
+        if not js or max(dt.date.fromtimestamp((j[12] or [0])[0]).isoformat() for j in js) < cutoff:
+            break
+        time.sleep(0.5)
+    return out
+
+
+def fetch_eightfold(entry, days):
+    host, domain, api, name, extra = (entry.split("|") + ["", "", ""])[:5]
+    hdr = {"Referer": f"https://{host}/careers?domain={domain}"}
+    cutoff = time.time() - days * 86400
+    out = []
+    for start in range(0, 500, 10):
+        if api == "pcsx":
+            u = f"https://{host}/api/pcsx/search?domain={domain}&query=&location=United%20States&start={start}&sort_by=timestamp" + (f"&{extra}" if extra else "")
+        else:
+            u = f"https://{host}/api/apply/v2/jobs?domain={domain}&start={start}&num=10&location=United%20States&sort_by=timestamp" + (f"&{extra}" if extra else "")
+        try:
+            d = http(u, headers=hdr)
+        except Exception as e:
+            print(f"  ! eightfold:{name} s{start}: {e}", file=sys.stderr); break
+        js = ((d.get("data") or {}).get("positions") if api == "pcsx" else d.get("positions")) or []
+        for j in js:
+            j.update(_host=host, _domain=domain, _api=api, _name=name or domain, _hdr=hdr,
+                     _ts=int(j.get("postedTs") or j.get("t_update") or j.get("t_create") or 0))
+        out += js
+        if len(js) < 10 or max(j["_ts"] for j in js) < cutoff:
+            break
+        time.sleep(1)
+    return out
+
+
+def detail(ats, j):
+    try:
+        if ats == "workday":
+            i = http(j["_api"] + j["externalPath"], headers=j["_hdr"])["jobPostingInfo"]
+            return text(i.get("jobDescription")), i.get("startDate") or ""
+        if ats == "apple":
+            op, hdr = j["_sess"]
+            r = http(f"https://jobs.apple.com/api/v1/jobDetails/{j['positionId']}?locale=en-us", headers=hdr, opener=op)
+            r = r.get("res", r)
+            return text(" ".join(str(r.get(k) or "") for k in ("jobSummary", "description", "minimumQualifications", "preferredQualifications", "keyQualifications", "educationAndExperience"))), ""
+        if ats == "eightfold":
+            if j["_api"] == "pcsx":
+                r = http(f"https://{j['_host']}/api/pcsx/position_details?position_id={j['id']}&domain={j['_domain']}&hl=en", headers=j["_hdr"])
+                r = r.get("data") or {}
+            else:
+                r = http(f"https://{j['_host']}/api/apply/v2/jobs/{j['id']}?domain={j['_domain']}", headers=j["_hdr"])
+            return text(" ".join(str(r.get(k) or "") for k in ("jobDescription", "job_description", "description", "qualifications"))), ""
+    except Exception as e:
+        print(f"  ! detail {ats} {j.get('title') or j.get('name') or j.get('postingTitle')}: {e}", file=sys.stderr)
+    return "", ""
+
+
 def norm(ats, slug, j):
+    if ats == "workday":
+        return dict(company=j["_name"], title=j.get("title") or "", location=j.get("locationsText") or "", url=j["_base"] + j["externalPath"],
+                    posted=_ago(j.get("postedOn")), etype="", jd="", _detail=j)
+    if ats == "apple":
+        return dict(company="Apple", title=j.get("postingTitle", ""), location=" / ".join(l.get("name", "") for l in j.get("locations") or []),
+                    url=f"https://jobs.apple.com/en-us/details/{j['positionId']}/{j.get('transformedPostingTitle', '')}", posted=j["_posted"],
+                    etype="", jd="", _detail=j)
+    if ats == "google":
+        locs = " / ".join(l[0] for l in (j[9] or []) if l)
+        jd = text(" ".join(str((x or [None, ""])[1]) for x in (j[3], j[4], j[10])))
+        return dict(company=j[7] or "Google", title=j[1], location=locs, url=f"https://www.google.com/about/careers/applications/jobs/results/{j[0]}",
+                    posted=dt.date.fromtimestamp((j[12] or [0])[0]).isoformat(), etype="", jd=jd)
+    if ats == "eightfold":
+        locs = j.get("locations") or [j.get("location") or ""]
+        url = j.get("canonicalPositionUrl") or f"https://{j['_host']}" + (j.get("positionUrl") or "")
+        return dict(company=j["_name"], title=j.get("name") or j.get("posting_name") or "", location=" / ".join(map(str, locs)), url=url,
+                    posted=dt.date.fromtimestamp(j["_ts"]).isoformat() if j["_ts"] else "", etype="", jd="", _detail=j)
     if ats == "amazon":
         try:
             posted = dt.datetime.strptime(j.get("posted_date", ""), "%B %d, %Y").strftime("%Y-%m-%d")
@@ -168,7 +337,7 @@ def is_dup(p, seen):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=14)
-    ap.add_argument("--track", default="SDE,FDE,Robotics,MLE")
+    ap.add_argument("--track", default=",".join(n for n, _ in TRACKS))
     ap.add_argument("--all-levels", action="store_true", help="keep senior titles too")
     ap.add_argument("--probe")
     a = ap.parse_args()
@@ -192,6 +361,18 @@ def main():
             ats, s = futs[f]
             raw += [(ats, s, j) for j in f.result()]
     raw += [("amazon", "amazon", j) for j in fetch_amazon()]
+    with cf.ThreadPoolExecutor(3) as ex:
+        for e, js in zip(wl.get("workday", []), ex.map(lambda e: fetch_workday(e, a.days), wl.get("workday", []))):
+            raw += [("workday", e.split("|")[0], j) for j in js]
+    for e in wl.get("eightfold", []):
+        js = fetch_eightfold(e, a.days)
+        print(f"  eightfold:{e.split('|')[3] if e.count('|') >= 3 else e}: {len(js)}", file=sys.stderr)
+        raw += [("eightfold", e.split("|")[1], j) for j in js]
+    bigco = {"apple": fetch_apple, "google": fetch_google}
+    for name in wl.get("bigco", []):
+        js = bigco[name](a.days)
+        print(f"  {name}: {len(js)}", file=sys.stderr)
+        raw += [(name, name, j) for j in js]
     for s in wl["ashby"]:  # Ashby rate-limits parallel calls
         raw += [("ashby", s, j) for j in fetch("ashby", s)]
         time.sleep(0.4)
@@ -199,13 +380,16 @@ def main():
     seen = load_seen()
     out, stats = [], dict(fetched=len(raw), old=0, track=0, senior=0, loc=0, etype=0, dup=0)
     for ats, slug, j in raw:
-        p = norm(ats, slug, j)
+        try:
+            p = norm(ats, slug, j)
+        except (KeyError, TypeError, IndexError, ValueError) as e:
+            print(f"  ! norm {ats}:{slug}: {e!r}", file=sys.stderr); continue
         if p["posted"] and p["posted"] < cutoff:
             stats["old"] += 1; continue
         t = track_of(p["title"])
         if t not in want:
             stats["track"] += 1; continue
-        if not a.all_levels and SENIOR.search(p["title"]):
+        if not a.all_levels and (SENIOR.search(p["title"]) or SENIOR_NUM.search(p["title"])):
             stats["senior"] += 1; continue
         if NON_ENG.search(p["title"]):
             stats["track"] += 1; continue
@@ -217,6 +401,11 @@ def main():
             stats["etype"] += 1; continue
         if is_dup(p, seen):
             stats["dup"] += 1; continue
+        if "_detail" in p:
+            p["jd"], start = detail(ats, p.pop("_detail"))
+            p["posted"] = start or p["posted"]
+            if p["posted"] and p["posted"] < cutoff:
+                stats["old"] += 1; continue
         p.update(ats=ats, slug=slug, track=t, flags=screen(p), junior=bool(JUNIOR.search(p["title"])))
         p.pop("bq", None)
         if slug in skip:
