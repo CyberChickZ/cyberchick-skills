@@ -54,8 +54,9 @@ def focused_target():
 
 
 # 这些程序里的操作不录（终端、AI 聊天、编辑器）；--exclude 可覆盖，逗号分隔，匹配 app 名或 bundle id 子串
-EXCLUDE = [s.strip().lower() for s in (next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--exclude=")), None)
-                                        or "iterm,terminal,claude,cursor,visual studio code,com.microsoft.vscode,warp,ghostty,wechat,微信").split(",") if s.strip()]
+from _config import config as _cfg, DEFAULTS as _DEF
+_cli = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--exclude=")), None)
+EXCLUDE = [s.strip().lower() for s in (_cli.split(",") if _cli else _cfg().get("sys_record_exclude", _DEF["sys_record_exclude"])) if s.strip()]
 
 
 def excluded(tgt):

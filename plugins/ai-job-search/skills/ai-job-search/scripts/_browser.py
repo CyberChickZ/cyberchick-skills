@@ -6,11 +6,10 @@ Chrome binary ourselves and connecting via CDP avoids that.
 """
 import json, socket, subprocess, time, urllib.request
 from pathlib import Path
-from _config import DATA
+from _config import browser_cfg
 
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PROFILE = DATA / ".chrome-profile"
-PORT = 9333
+_B = browser_cfg()
+CHROME, PROFILE, PORT = _B["chrome"], _B["profile"], int(_B["port"])
 
 
 def _up():

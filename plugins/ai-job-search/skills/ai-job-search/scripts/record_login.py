@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _config import DATA
 from _browser import attach
 
-PROFILE = DATA / ".chrome-profile"
 
 RECORDER = r"""
 (() => {
