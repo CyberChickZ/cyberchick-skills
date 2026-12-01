@@ -1,5 +1,5 @@
 {
- "_note": "每个 slug 都实测过公开接口可用。加公司前先跑 `source_jobs.py --probe <ats>:<slug>` 验证。不想投的公司写进本机 config.json 的 filters.skip，不写在这里。 workday 条目格式 tenant|wdN|site|显示名（422=site 名不对，去公司招聘页看 URL）；bigco 是单独适配的自建站（google/apple）；eightfold 条目格式 host|domain|pcsx或v2|显示名|额外查询参数（Microsoft/Qualcomm/Netflix）。workday 的 tenant 不一定等于公司名（GM=generalmotors、BofA=ghr、RTX=globalhr、Fidelity=fmr），422 先查公司招聘页真实 URL。",
+ "_note": "每个 slug 都实测过公开接口可用。加公司前先跑 `source_jobs.py --probe <ats>:<slug>` 验证。不想投的公司写进本机 config.json 的 filters.skip，不写在这里。 workday 条目格式 tenant|wdN|site|显示名（422=site 名不对，去公司招聘页看 URL）；bigco 是单独适配的自建站（google/apple）；eightfold 条目格式 host|domain|pcsx或v2|显示名|额外查询参数（Microsoft/Qualcomm/Netflix）。workday 的 tenant 不一定等于公司名（GM=generalmotors、BofA=ghr、RTX=globalhr、Fidelity=fmr），422 先查公司招聘页真实 URL。 oracle 条目格式 host|siteNumber|显示名|可选locationId（Oracle HCM 公开 REST）。 radancy 条目格式 host|显示名（TalentBrew 招聘站的 /search-jobs/results 接口）。 smartrecruiters 条目格式 公司ID|显示名（api.smartrecruiters.com 公开接口）。 jibe 条目格式 host|显示名（iCIMS Jibe 的 /api/jobs）。 linkedin 条目格式 LinkedIn公司ID|显示名（guest 列表接口，可给接不上自家站的公司兜底）。",
  "greenhouse": [
   "anthropic",
   "scaleai",
@@ -53,7 +53,8 @@
   "flyzipline",
   "psiquantum",
   "undercontrolroboticsinc",
-  "seatgeek"
+  "seatgeek",
+  "sonyinteractiveentertainmentglobal"
  ],
  "ashby": [
   "openai",
@@ -151,11 +152,35 @@
  ],
  "bigco": [
   "google",
-  "apple"
+  "apple",
+  "ibm"
  ],
  "eightfold": [
   "apply.careers.microsoft.com|microsoft.com|pcsx|Microsoft|filter_seniority=Entry",
+  "apply.careers.microsoft.com|microsoft.com|pcsx|Microsoft|filter_seniority=Intern",
   "careers.qualcomm.com|qualcomm.com|pcsx|Qualcomm|",
   "explore.jobs.netflix.net|netflix.com|v2|Netflix|"
+ ],
+ "oracle": [
+  "jpmc.fa.oraclecloud.com|CX_1001|JPMorgan Chase",
+  "eeho.fa.us2.oraclecloud.com|CX_45001|Oracle",
+  "enterpriseplatform.dell.com|CX_1|Dell",
+  "ibqbjb.fa.ocs.oraclecloud.com|CX_1|Honeywell"
+ ],
+ "radancy": [
+  "careers.synopsys.com|Synopsys",
+  "jobs.comcast.com|Comcast",
+  "careers.netapp.com|NetApp",
+  "jobs.intuit.com|Intuit"
+ ],
+ "smartrecruiters": [
+  "ServiceNow|ServiceNow"
+ ],
+ "jibe": [
+  "careers.amd.com|AMD"
+ ],
+ "linkedin": [
+  "1337|LinkedIn",
+  "2646|Walmart"
  ]
 }

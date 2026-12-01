@@ -26,7 +26,9 @@ SCRIPTS = 本 SKILL.md 所在目录下的 scripts/（Claude Code 里就是 ${CLA
 | `DATA/ats_playbook.md` | 填表手册：通用流程、表单技巧、账号登录、各 ATS 系统、公司特例（固定 5 章） | 子代理开工前必读 |
 | `DATA/watchlist.json` | 目标公司 + 已验证的 ATS slug | 加公司时 |
 | `DATA/config.json` | 路径（jobdir、简历仓库、简历输出名、简历变体）+ **`filters` 筛岗偏好**：跳过的公司、直接排除的 flag、毕业年份、地点、Amazon 搜索词、方向排序 | 路径不对、筛岗结果不对时 |
-| `SCRIPTS/source_jobs.py` | 拉岗（watchlist 里的 Greenhouse/Ashby/Lever + **Workday 大厂**（`workday` 键，`tenant|wdN|site|名`）+ **Eightfold**（`eightfold` 键：Microsoft / Qualcomm / Netflix）+ **Google / Apple 自建站**（`bigco` 键）+ **Amazon search.json**）+ 预筛 JD + 去重 → `<jobdir>/queue_YYYYMMDD.md/.json` | 每天第一步 |
+| `SCRIPTS/source_jobs.py` | 拉岗 + 预筛 JD + 去重 → `<jobdir>/queue_YYYYMMDD.md/.json`。来源（watchlist 键）：`greenhouse`/`ashby`/`lever`、`workday`（`tenant|wdN|site|名`）、`eightfold`（Microsoft/Qualcomm/Netflix）、`oracle`（Oracle HCM：JPMorgan/Oracle/Dell/Honeywell）、`radancy`（Synopsys/Comcast/NetApp/Intuit）、`smartrecruiters`（ServiceNow）、`jibe`（AMD）、`linkedin`（guest 接口按公司 ID，兜底：LinkedIn/Walmart）、`bigco`（Google/Apple/IBM），以及当天 `DATA/browser_jobs_*.json`（见下行） | 每天第一步 |
+| `SCRIPTS/browser_sources.py` | 要浏览器的站（Meta、TikTok/ByteDance/USDS、Uber、Expedia、Nutanix、EA、Tesla）：真 Chrome（`_browser.attach`）截获页面自己的接口或抓 DOM，写 `DATA/browser_jobs_<date>.json`，同日按公司合并。用 `DATA/.venv/bin/python` 跑，要在 source_jobs.py 之前 | 每天第一步之前 |
+| `SCRIPTS/record_login.py` / `replay_login.py` / `trim_recording.py` / `sys_record.py` / `sys_replay.py` | 登录录制回放：网页级（DOM+像素块，含跨域 iframe、弹窗）和系统级（全局键鼠+AX 元素），录完 `trim_recording.py` 清首尾空白和无效操作 | 新站登录时 |
 | `SCRIPTS/render_site.py` + `site_template.html` | CSV → 看板 HTML | 每批投完 |
 
 数据：
@@ -89,5 +91,5 @@ SCRIPTS = 本 SKILL.md 所在目录下的 scripts/（Claude Code 里就是 ${CLA
 - 撞到新配额 / 冷却 → 改 `DATA/quotas.md`，并把公司加进 `DATA/config.json` 的 `filters.skip`（写原因和到期日），到期后删掉。
 - 筛岗偏好变了（地点、排除条件、毕业年份…）→ 改 `DATA/config.json` 的 `filters`，不要改脚本。
 - 加目标公司 → `source_jobs.py --probe <ats>:<slug>` 验证通过再进 `DATA/watchlist.json`（Ashby 要 UA 头、不能并发，脚本已处理）。
-- **Workday 公开接口** `POST https://<tenant>.<wdN>.myworkdayjobs.com/wday/cxs/<tenant>/<site>/jobs`：必须带浏览器 UA + Origin/Referer，否则全是 429；并发别超过 3。422 = site 名不对（打开公司招聘页看 URL 里 myworkdayjobs.com/ 后面那段）。Microsoft 的 pcsx 接口限流很紧，脚本里 429 会指数退避。Meta 未接：metacareers.com 的 robots.txt 明文禁止未经许可的自动抓取，不要绕，靠 LinkedIn 推送覆盖。
+- **Workday 公开接口** `POST https://<tenant>.<wdN>.myworkdayjobs.com/wday/cxs/<tenant>/<site>/jobs`：必须带浏览器 UA + Origin/Referer，否则全是 429；并发别超过 3。422 = site 名不对（打开公司招聘页看 URL 里 myworkdayjobs.com/ 后面那段）。Microsoft 的 pcsx 接口限流很紧，脚本里 429 会指数退避。Meta（metacareers.com）的 robots.txt 禁止未经许可的自动抓取；是否抓由使用者在本机 local.md 里自行决定（watchlist `bigco` 里列了 meta 才会抓）。
 - 想把通用的 ATS 经验分享出去：去掉个人信息后，同步到插件仓库里的 `ats_playbook.md`（也要通过 `lint_data.py --seed`）。

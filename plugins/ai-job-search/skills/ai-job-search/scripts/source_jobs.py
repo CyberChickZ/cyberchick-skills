@@ -6,10 +6,10 @@ pre-screen the JD text, dedup against the tracker, and write today's queue.
   python3 source_jobs.py --days 3 --track MLE,Robotics
   python3 source_jobs.py --probe ashby:somecompany
 """
-import argparse, concurrent.futures as cf, csv, datetime as dt, html, json, re, sys, time, urllib.request
+import argparse, concurrent.futures as cf, csv, datetime as dt, html, json, re, sys, time, urllib.parse, urllib.request
 from pathlib import Path
 
-from _config import config, path, data_file
+from _config import config, path, data_file, DATA
 JOBDIR = path("jobdir")
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh) job-sourcer"}
 
@@ -24,13 +24,13 @@ TRACKS = [
     ("AIInfra", r"\b(inference|serving)\b|\b(ml|ai|llm|gpu|model|training|serving|machine learning)\b.{0,25}\b(infra\w*|platform|systems?|performance|runtime|compilers?|kernels?)\b|\b(cuda|triton|kernels?|compilers?)\b|ml systems|accelerat"),
     ("FDE", r"forward[- ]deployed|deployed engineer|solutions? engineer|applied ai (engineer|architect)|customer engineer|field engineer"),
     ("Robotics", r"robot|embodied|\bvla\b|manipulation|locomotion|humanoid|simulation|autonomy|autonomous|perception|motion planning"),
-    ("MLE", r"machine learning|\bml\b|\bai\b|artificial intelligence|applied scientist|\bllm|genai|generative|research (engineer|scientist)|computer vision|deep learning|inference|training|post-training|pretraining|model"),
+    ("MLE", r"machine learning|\bml\b|\bai (engineer|software|research|scientist|agent)|ai/ml|artificial intelligence|applied scientist|\bllm|genai|generative ai|computer vision|deep learning|post-training|pretraining|\bmodel(ing)? (engineer|training)"),
     ("SDE", r"software (development )?engineer|\bsde\b|\bswe\b|developer|full[- ]?stack|back[- ]?end|front[- ]?end|platform engineer|infrastructure engineer"),
 ]
-SENIOR = re.compile(r"\b(senior|sr\.?|staff|principal|lead|manager|director|head of|vp|vice president|distinguished|fellow|iii|iv|v)\b", re.I)
-SENIOR_NUM = re.compile(r"\b(engineer|scientist|developer|architect)\s*[3-9]\b|\(?\bl[4-9]\b\)?|\blevel\s*[4-9]\b|\bpmts\b|\blmts\b|\bsmts\b", re.I)
+SENIOR = re.compile(r"\b(senior|sr\.?|staff|principal|lead|manager|director|head of|vp|vice president|distinguished|fellow|ii|iii|iv|v)\b", re.I)
+SENIOR_NUM = re.compile(r"\b(engineer|scientist|developer|architect)\s*[2-9]\b|\(?\bl[4-9]\b\)?|\blevel\s*[4-9]\b|\bpmts\b|\blmts\b|\bsmts\b", re.I)
 JUNIOR_BASE = r"new grad|university grad|graduate|early career|entry|junior|intern|co-?op|\bi\b|residency|apprentice"
-NON_ENG = re.compile(r"account (executive|manager)|\bsales\b|strategist|creative|technician|recruit|talent|marketing|designer|counsel|legal|operations|partnerships?|success|support|business development|\bgtm\b|evangelist|advocate|writer\b|analyst|program manager|product manager|assembly", re.I)
+NON_ENG = re.compile(r"modeling engineer|methodology|\bmba\b|finance|product management|supervisor|leader|\bqa\b|quality assurance|content developer|consulting|palantir developer|material modeling|laser|foundry|manufacturing|electrical|technician|sourcer|business planner|specialist|customer engineer|consultant|solutions? architect|partner solutions|quantum|asic|silicon|hardware|mechanical|account (executive|manager)|\bsales\b|strategist|creative|technician|recruit|talent|marketing|designer|counsel|legal|operations|partnerships?|success|support|business development|\bgtm\b|evangelist|advocate|writer\b|analyst|program manager|product manager|assembly", re.I)
 PHD_TITLE = re.compile(r"ph\.?d", re.I)
 BAD_TYPE = re.compile(r"contract|temporary|temp\b|part[- ]?time|freelance|seasonal", re.I)
 
@@ -179,9 +179,9 @@ def fetch_apple(days):
 def fetch_google(days):
     cutoff = (dt.date.today() - dt.timedelta(days=days)).isoformat()
     out = []
-    for page in range(1, 15):
+    for page in range(1, 60):
         try:
-            _, b = http(f"https://www.google.com/about/careers/applications/jobs/results?location=United%20States&target_level=EARLY&sort_by=date&page={page}", raw=True)
+            _, b = http(f"https://www.google.com/about/careers/applications/jobs/results?location=United%20States&sort_by=date&page={page}", raw=True)
         except Exception as e:
             print(f"  ! google p{page}: {e}", file=sys.stderr); break
         m = re.search(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel: \{\}\}\);</script>", b, re.S)
@@ -193,12 +193,153 @@ def fetch_google(days):
     return out
 
 
+def fetch_oracle(entry, days):
+    host, site, name, loc = (entry.split("|") + ["", ""])[:4]
+    cutoff = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    out = {}
+    for q in F["bigco_queries"]:
+        for off in range(0, 200, 25):
+            u = (f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations"
+                 f"&finder=findReqs;siteNumber={site},limit=25,offset={off},keyword={urllib.parse.quote(q)},sortBy=POSTING_DATES_DESC" + (f",locationId={loc}" if loc else ""))
+            try:
+                d = http(u)
+            except Exception as e:
+                print(f"  ! oracle:{name} {q}: {e}", file=sys.stderr); break
+            rl = ((d.get("items") or [{}])[0].get("requisitionList")) or []
+            for r in rl:
+                out[r["Id"]] = dict(r, _host=host, _site=site, _name=name or host)
+            if len(rl) < 25 or max(r.get("PostedDate") or "0" for r in rl) < cutoff:
+                break
+            time.sleep(0.6)
+    return list(out.values())
+
+
+def fetch_radancy(entry, days):
+    """Radancy/TalentBrew 招聘站（careers.synopsys.com 等）：/search-jobs/results 返回 JSON 包着结果 HTML。"""
+    host, name = (entry.split("|") + [""])[:2]
+    cutoff = dt.date.today() - dt.timedelta(days=days)
+    hdr = {"Accept": "application/json, text/javascript, */*", "X-Requested-With": "XMLHttpRequest", "Referer": f"https://{host}/search-jobs"}
+    out = {}
+    for q in F["bigco_queries"]:
+        for page in range(1, 11):
+            u = (f"https://{host}/search-jobs/results?ActiveFacetID=0&CurrentPage={page}&RecordsPerPage=50&Distance=50&RadiusUnitType=0"
+                 f"&Keywords={urllib.parse.quote(q)}&Location=United%20States&ShowRadius=False&IsPagination=False&FacetType=0"
+                 "&SearchResultsModuleName=Search+Results&SearchFiltersModuleName=Search+Filters&SortCriteria=0&SortDirection=1&SearchType=5&ResultsType=0")
+            try:
+                h = http(u, headers=hdr).get("results", "")
+            except Exception as e:
+                print(f"  ! radancy:{name} {q}: {e}", file=sys.stderr); break
+            items = re.findall(r'<a[^>]+href="(/job/[^"]+)"[^>]*>(.*?)</a>', h, re.S)
+            if not items:
+                break
+            oldest = None
+            for href, inner in items:
+                title = text((re.search(r"<h[23][^>]*>(.*?)</h[23]>", inner, re.S) or [None, ""])[1])
+                loc = text((re.search(r'class="job-location[^"]*"[^>]*>(.*?)</span>', inner, re.S) or [None, ""])[1])
+                m = re.search(r"(\d{2})/(\d{2})/(\d{4})", text(inner))
+                posted = dt.date(int(m.group(3)), int(m.group(1)), int(m.group(2))) if m else None
+                if posted:
+                    oldest = posted if oldest is None or posted < oldest else oldest
+                out[href] = {"_host": host, "_name": name or host, "href": href, "title": title, "loc": loc, "posted": posted.isoformat() if posted else ""}
+            if len(items) < 50:   # 列表不按日期排，不能按"最旧一条"提前停；翻到最后一页为止
+                break
+            time.sleep(0.6)
+    return list(out.values())
+
+
+def fetch_smartrecruiters(entry, days):
+    cid, name = (entry.split("|") + [""])[:2]
+    cutoff = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    out = []
+    for off in range(0, 2000, 100):
+        try:
+            d = http(f"https://api.smartrecruiters.com/v1/companies/{cid}/postings?country=us&limit=100&offset={off}")
+        except Exception as e:
+            print(f"  ! smartrecruiters:{cid}: {e}", file=sys.stderr); break
+        js = d.get("content") or []
+        for j in js:
+            j["_cid"], j["_name"] = cid, name or cid
+        out += js
+        if len(js) < 100:
+            break
+        time.sleep(0.4)
+    return [j for j in out if (j.get("releasedDate") or "")[:10] >= cutoff]
+
+
+def fetch_ibm(days):
+    """IBM careers 搜索接口（Elasticsearch）：只取美国 Entry Level + Internship。"""
+    cutoff = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    hdr = {"Origin": "https://www.ibm.com", "Referer": "https://www.ibm.com/careers/search"}
+    out = []
+    for off in range(0, 1000, 100):
+        body = {"appId": "careers", "scopes": ["careers2"],
+                "query": {"bool": {"must": [{"term": {"field_keyword_05": "United States"}},
+                          {"terms": {"field_keyword_18": ["Entry Level", "Internship"]}}]}},   # filter/match_all/按 dcdate 排序都会 400
+                "size": 100, "from": off, "sort": [{"_score": "desc"}], "lang": "zz", "localeSelector": {}, "sm": {"query": "", "lang": "zz"},
+                "_source": ["title", "url", "description", "field_keyword_18", "field_keyword_19", "field_keyword_08", "dcdate"]}
+        try:
+            d = http("https://www-api.ibm.com/search/api/v2", body, hdr)
+        except Exception as e:
+            print(f"  ! ibm: {e}", file=sys.stderr); break
+        hits = [h["_source"] for h in (d.get("hits") or {}).get("hits", [])]
+        out += hits
+        if len(hits) < 100:
+            break
+    return [h for h in out if (h.get("dcdate") or "") >= cutoff]
+
+
+def fetch_jibe(entry, days):
+    """iCIMS Jibe 招聘页（careers.amd.com 等）：/api/jobs 按发布日期倒序，自带 JD。"""
+    host, name = (entry.split("|") + [""])[:2]
+    cutoff = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    out = []
+    for page in range(1, 40):
+        try:
+            d = http(f"https://{host}/api/jobs?keywords=&page={page}&sortBy=posted_date&descending=true&internal=false&location=United%20States&limit=100")
+        except Exception as e:
+            print(f"  ! jibe:{name} p{page}: {e}", file=sys.stderr); break
+        js = [x.get("data") or {} for x in d.get("jobs") or []]
+        for j in js:
+            j["_host"], j["_name"] = host, name or host
+        out += js
+        if len(js) < 100 or min((j.get("posted_date") or "9")[:10] for j in js) < cutoff:
+            break
+        time.sleep(0.5)
+    return [j for j in out if (j.get("posted_date") or "")[:10] >= cutoff]
+
+
+def fetch_linkedin(entry, days):
+    """LinkedIn 公开（guest）列表接口，按 LinkedIn 公司 ID 过滤；接不上自家招聘站的公司也可以用它兜底。"""
+    cid, name = (entry.split("|") + [""])[:2]
+    out = {}
+    for start in range(0, 1000, 10):
+        try:
+            _, b = http(f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=&f_C={cid}&location=United%20States&f_TPR=r{days * 86400}&start={start}",
+                        headers={"Accept": "text/html"}, raw=True)
+        except Exception as e:
+            print(f"  ! linkedin:{name} s{start}: {e}", file=sys.stderr); break
+        cards = re.findall(r"<li>(.*?)</li>", b, re.S)
+        if not cards:
+            break
+        for c in cards:
+            h = re.search(r'href="(https://www\.linkedin\.com/jobs/view/[^"?]+)', c)
+            if not h:
+                continue
+            g = lambda rx: html.unescape((re.search(rx, c, re.S) or [None, ""])[1]).strip()
+            jid = re.search(r"-(\d{8,})$", h.group(1))
+            out[h.group(1)] = {"_name": name or cid, "url": h.group(1), "id": jid.group(1) if jid else "",
+                               "title": g(r"base-search-card__title[^>]*>(.*?)<"), "loc": g(r"job-search-card__location[^>]*>(.*?)<"),
+                               "posted": (re.search(r'datetime="([^"]+)"', c) or [None, ""])[1]}
+        time.sleep(1.2)
+    return list(out.values())
+
+
 def fetch_eightfold(entry, days):
     host, domain, api, name, extra = (entry.split("|") + ["", "", ""])[:5]
     hdr = {"Referer": f"https://{host}/careers?domain={domain}"}
     cutoff = time.time() - days * 86400
     out = []
-    for start in range(0, 500, 10):
+    for start in range(0, 3000, 10):
         if api == "pcsx":
             u = f"https://{host}/api/pcsx/search?domain={domain}&query=&location=United%20States&start={start}&sort_by=timestamp" + (f"&{extra}" if extra else "")
         else:
@@ -228,6 +369,30 @@ def detail(ats, j):
             r = http(f"https://jobs.apple.com/api/v1/jobDetails/{j['positionId']}?locale=en-us", headers=hdr, opener=op)
             r = r.get("res", r)
             return text(" ".join(str(r.get(k) or "") for k in ("jobSummary", "description", "minimumQualifications", "preferredQualifications", "keyQualifications", "educationAndExperience"))), ""
+        if ats == "linkedin":
+            _, b = http(f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{j['id']}", headers={"Accept": "text/html"}, raw=True)
+            m = re.search(r'(?s)class="show-more-less-html__markup[^"]*"[^>]*>(.*?)</div>', b)
+            time.sleep(1)
+            return text(m.group(1) if m else ""), ""
+        if ats == "ibm":
+            _, b = http(j["url"], raw=True)
+            m = re.search(r'(?is)<div[^>]+class="[^"]*(?:job-description|jdp-job-description|description)[^"]*"[^>]*>(.*?)</div>\s*</div>', b)
+            jd = text(m.group(1)) if m else ""
+            return (jd if len(jd) > 300 else (j.get("description") or "")), ""   # 详情页是 JS 渲染，取不到就用搜索结果里的描述
+        if ats == "smartrecruiters":
+            r = http(j["ref"]) if j.get("ref") else http(f"https://api.smartrecruiters.com/v1/companies/{j['_cid']}/postings/{j['id']}")
+            secs = (r.get("jobAd") or {}).get("sections") or {}
+            return text(" ".join((v or {}).get("text", "") for v in secs.values())), ""
+        if ats == "radancy":
+            _, b = http(f"https://{j['_host']}{j['href']}", raw=True)
+            m = re.search(r'class="ats-description[^"]*"[^>]*>(.*?)</div>\s*</div>', b, re.S) or re.search(r'<div[^>]+class="[^"]*job-description[^"]*"[^>]*>(.*?)</section>', b, re.S)
+            dp = re.search(r'"datePosted"\s*:\s*"(\d{4}-\d{2}-\d{2})', b)
+            if not dp:
+                md = re.search(r"(?:Posted|Date)[^0-9]{0,40}(\d{2})/(\d{2})/(\d{4})", b)
+                dp_s = f"{md.group(3)}-{md.group(1)}-{md.group(2)}" if md else ""
+            else:
+                dp_s = dp.group(1)
+            return text(m.group(1) if m else b[:20000]), dp_s
         if ats == "eightfold":
             if j["_api"] == "pcsx":
                 r = http(f"https://{j['_host']}/api/pcsx/position_details?position_id={j['id']}&domain={j['_domain']}&hl=en", headers=j["_hdr"])
@@ -241,6 +406,8 @@ def detail(ats, j):
 
 
 def norm(ats, slug, j):
+    if ats == "browser":
+        return {k: j.get(k, "") for k in ("company", "title", "location", "url", "posted", "etype", "jd")}
     if ats == "workday":
         return dict(company=j["_name"], title=j.get("title") or "", location=j.get("locationsText") or "", url=j["_base"] + j["externalPath"],
                     posted=_ago(j.get("postedOn")), etype="", jd="", _detail=j)
@@ -253,6 +420,28 @@ def norm(ats, slug, j):
         jd = text(" ".join(str((x or [None, ""])[1]) for x in (j[3], j[4], j[10])))
         return dict(company=j[7] or "Google", title=j[1], location=locs, url=f"https://www.google.com/about/careers/applications/jobs/results/{j[0]}",
                     posted=dt.date.fromtimestamp((j[12] or [0])[0]).isoformat(), etype="", jd=jd)
+    if ats == "linkedin":
+        return dict(company=j["_name"], title=j["title"], location=j["loc"], url=j["url"], posted=j["posted"][:10], etype="", jd="", _detail=j)
+    if ats == "jibe":
+        return dict(company=j["_name"], title=j.get("title") or "", location=", ".join(filter(None, [j.get("full_location") or j.get("location_name"), j.get("country")])),
+                    url=f"https://{j['_host']}/careers-home/jobs/{j.get('slug') or j.get('req_id')}", posted=(j.get("posted_date") or "")[:10],
+                    etype=j.get("employment_type") or "", jd=text(j.get("description") or "") + " " + text(j.get("qualifications") or "") + " " + text(j.get("responsibilities") or ""))
+    if ats == "ibm":
+        loc = (j.get("field_keyword_19") or "Multiple Cities").replace(", US", ", USA")
+        return dict(company="IBM", title=j.get("title") or "", location=loc if "USA" in loc else loc + ", USA",   # 查询已限定美国
+                    url=j.get("url") or "", posted=j.get("dcdate") or "", etype=j.get("field_keyword_18") or "", jd=j.get("description") or "", _detail=j)
+    if ats == "smartrecruiters":
+        loc = j.get("location") or {}
+        return dict(company=j["_name"], title=j.get("name") or "", location=", ".join(filter(None, [loc.get("city"), loc.get("region"), (loc.get("country") or "").upper()])) + (" (Remote)" if loc.get("remote") else ""),
+                    url=f"https://jobs.smartrecruiters.com/{j['_cid']}/{j['id']}", posted=(j.get("releasedDate") or "")[:10], etype=(j.get("typeOfEmployment") or {}).get("label", ""), jd="", _detail=j)
+    if ats == "radancy":
+        return dict(company=j["_name"], title=j["title"], location=j["loc"], url=f"https://{j['_host']}{j['href']}",
+                    posted=j["posted"], etype="", jd="", _detail=j)
+    if ats == "oracle":
+        jd = text(" ".join(str(j.get(k) or "") for k in ("ShortDescriptionStr", "ExternalResponsibilitiesStr", "ExternalQualificationsStr")))
+        return dict(company=j["_name"], title=j.get("Title") or "", location=j.get("PrimaryLocation") or "",
+                    url=f"https://{j['_host']}/hcmUI/CandidateExperience/en/sites/{j['_site']}/job/{j['Id']}", posted=j.get("PostedDate") or "",
+                    etype=j.get("JobSchedule") or "", jd=jd)
     if ats == "eightfold":
         locs = j.get("locations") or [j.get("location") or ""]
         url = j.get("canonicalPositionUrl") or f"https://{j['_host']}" + (j.get("positionUrl") or "")
@@ -364,11 +553,36 @@ def main():
     with cf.ThreadPoolExecutor(3) as ex:
         for e, js in zip(wl.get("workday", []), ex.map(lambda e: fetch_workday(e, a.days), wl.get("workday", []))):
             raw += [("workday", e.split("|")[0], j) for j in js]
+    for e in wl.get("linkedin", []):
+        js = fetch_linkedin(e, a.days)
+        print(f"  linkedin:{e.split('|')[1] if '|' in e else e}: {len(js)}", file=sys.stderr)
+        raw += [("linkedin", e.split("|")[0], j) for j in js]
+    for e in wl.get("jibe", []):
+        js = fetch_jibe(e, a.days)
+        print(f"  jibe:{e.split('|')[1] if '|' in e else e}: {len(js)}", file=sys.stderr)
+        raw += [("jibe", e.split("|")[0], j) for j in js]
+    for e in wl.get("smartrecruiters", []):
+        js = fetch_smartrecruiters(e, a.days)
+        print(f"  smartrecruiters:{e.split('|')[0]}: {len(js)}", file=sys.stderr)
+        raw += [("smartrecruiters", e.split("|")[0], j) for j in js]
+    for e in wl.get("radancy", []):
+        js = fetch_radancy(e, a.days)
+        print(f"  radancy:{e.split('|')[1] if '|' in e else e}: {len(js)}", file=sys.stderr)
+        raw += [("radancy", e.split("|")[0], j) for j in js]
+    for e in wl.get("oracle", []):
+        js = fetch_oracle(e, a.days)
+        print(f"  oracle:{e.split('|')[2] if e.count('|') >= 2 else e}: {len(js)}", file=sys.stderr)
+        raw += [("oracle", e.split("|")[1], j) for j in js]
     for e in wl.get("eightfold", []):
         js = fetch_eightfold(e, a.days)
         print(f"  eightfold:{e.split('|')[3] if e.count('|') >= 3 else e}: {len(js)}", file=sys.stderr)
         raw += [("eightfold", e.split("|")[1], j) for j in js]
-    bigco = {"apple": fetch_apple, "google": fetch_google}
+    bf = DATA / f"browser_jobs_{dt.date.today():%Y%m%d}.json"   # browser_sources.py（Meta 等）当天的结果
+    if bf.exists():
+        bj = json.loads(bf.read_text())
+        print(f"  browser_jobs: {len(bj)}", file=sys.stderr)
+        raw += [("browser", j.get("ats", "browser"), j) for j in bj]
+    bigco = {"apple": fetch_apple, "google": fetch_google, "ibm": fetch_ibm}
     for name in wl.get("bigco", []):
         js = bigco[name](a.days)
         print(f"  {name}: {len(js)}", file=sys.stderr)
@@ -389,7 +603,8 @@ def main():
         t = track_of(p["title"])
         if t not in want:
             stats["track"] += 1; continue
-        if not a.all_levels and (SENIOR.search(p["title"]) or SENIOR_NUM.search(p["title"])):
+        title_lv = p["title"]
+        if not a.all_levels and (SENIOR.search(title_lv) or SENIOR_NUM.search(title_lv)):
             stats["senior"] += 1; continue
         if NON_ENG.search(p["title"]):
             stats["track"] += 1; continue
@@ -406,7 +621,12 @@ def main():
             p["posted"] = start or p["posted"]
             if p["posted"] and p["posted"] < cutoff:
                 stats["old"] += 1; continue
+        if ats == "browser" and not re.search(r"intern|graduate|new grad|university|early career|entry|apprentice|residency|20\d\d start|campus", p["title"] + " " + p.get("etype", ""), re.I):
+            stats["senior"] += 1; continue   # 浏览器来源没有发布日期，只留标题明确是初级的岗
         p.update(ats=ats, slug=slug, track=t, flags=screen(p), junior=bool(JUNIOR.search(p["title"])))
+        qt = F.get("quota_titles", {}).get(p["company"])
+        if qt and re.search(qt, p["title"], re.I):
+            p["flags"].insert(0, "QUOTA")   # 例：字节系校招名额已用完（config.json filters.quota_titles）
         p.pop("bq", None)
         if slug in skip:
             p["flags"].insert(0, "QUOTA")
