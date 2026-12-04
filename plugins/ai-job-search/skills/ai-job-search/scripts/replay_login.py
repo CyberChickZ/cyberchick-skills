@@ -107,8 +107,45 @@ def keychain_password(host):
         return None
 
 
+MAIL_OTP = r'''
+on run argv
+    set senderKey to item 1 of argv
+    set sinceSecs to (item 2 of argv) as integer
+    tell application "Mail"
+        check for new mail
+        set cutoff to (current date) - sinceSecs
+        set ms to (messages of inbox whose sender contains senderKey and date received > cutoff)
+        if (count of ms) is 0 then return ""
+        set best to item 1 of ms
+        repeat with m in ms
+            if date received of m > date received of best then set best to m
+        end repeat
+        return (subject of best) & linefeed & (content of best)
+    end tell
+end run
+'''
+
+
+def mail_otp(sender, since_ts, digits=6, wait=60, timeout=120):
+    import subprocess, time
+    time.sleep(wait)
+    end = time.time() + timeout
+    while time.time() < end:
+        since = int(time.time() - since_ts) + 5
+        r = subprocess.run(["osascript", "-e", MAIL_OTP, sender, str(since)], capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"  Mail.app 读取失败: {r.stderr.strip()[:200]}")
+        m = re.search(rf"(?<!\d)\d{{{digits}}}(?!\d)", r.stdout)
+        if m:
+            return m.group(0)
+        time.sleep(5)
+    return None
+
+
 def main():
     sys.stdout.reconfigure(line_buffering=True)
+    import time
+    t_start = time.time()
     ap = argparse.ArgumentParser()
     ap.add_argument("recording")
     ap.add_argument("--speed", type=float, default=1.0)
@@ -174,6 +211,14 @@ def main():
             try:
                 if ty == "move":
                     page.mouse.move(*e["client"])
+                elif ty == "otp":
+                    print(f"[{i}] 等 {e.get('wait', 60)} 秒后从 Mail.app 取 {e['sender']} 的验证码…")
+                    code = mail_otp(e["sender"], t_start, e.get("digits", 6), e.get("wait", 60), e.get("timeout", 120))
+                    if not code:
+                        print(f"[{i}] 没取到验证码，停止回放"); sys.exit(2)
+                    root_for(page, e).locator(e["sel"]).first.click(timeout=5000)
+                    page.keyboard.type(code, delay=80)
+                    print(f"[{i}] 验证码已填入")
                 elif ty == "mousedown":
                     last_md = e
                 elif ty in ("click", "dblclick") and last_click and last_click.get("client") == e.get("client") and abs((e.get("t") or 0) - (last_click.get("t") or 0)) < 100:

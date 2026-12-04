@@ -8,7 +8,7 @@ Stop: Ctrl+Option+Cmd+S (or kill). Needs Accessibility, Input Monitoring and Scr
 Recording permission for the terminal/python running it. Keystrokes typed into secure
 (password) fields are not delivered by macOS and therefore not recorded.
 """
-import datetime as dt, json, sys, threading, time
+import os, datetime as dt, json, sys, threading, time
 from pathlib import Path
 import mss, mss.tools
 from pynput import keyboard, mouse
@@ -25,6 +25,7 @@ SHOTS = OUT.with_suffix(""); SHOTS.mkdir(parents=True, exist_ok=True)
 f = OUT.open("a"); lock = threading.Lock(); state = {"n": 0, "last_move": 0, "mods": set()}
 SYS = AXUIElementCreateSystemWide()
 sct = mss.mss()
+SHOTS_ON = os.environ.get("REC_SHOTS") == "1"
 SCALE = AppKit.NSScreen.mainScreen().backingScaleFactor()
 
 
@@ -106,6 +107,7 @@ def log(ev):
 
 
 def shot_patch(x, y, n):
+    if not SHOTS_ON: return None, None
     W, H = 180, 90
     mon = {"left": int(x - W / 2), "top": int(y - H / 2), "width": W, "height": H}
     p = SHOTS / f"{n:04d}_patch.png"
@@ -116,6 +118,7 @@ def shot_patch(x, y, n):
 
 
 def shot_full(n, tag):
+    if not SHOTS_ON: return None
     p = SHOTS / f"{n:04d}_{tag}_full.png"
     try:
         sct.shot(mon=-1, output=str(p)); return str(p)
@@ -137,7 +140,7 @@ def on_click(x, y, button, pressed):
     if not pressed and state.get("skip_mouse"):
         return
     log(ev)
-    if not pressed:
+    if not pressed and SHOTS_ON:
         threading.Thread(target=lambda n=state["n"]: log({"type": "after_click_shot", "n": n, "screenshot": shot_full(n, "after")}), daemon=True).start()
 
 

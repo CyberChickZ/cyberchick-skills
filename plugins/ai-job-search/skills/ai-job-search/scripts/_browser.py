@@ -1,4 +1,4 @@
-"""Start a normal (non-automation) Chrome on the profile and attach Playwright over CDP.
+"""Start a normal (non-automation) Chrome on the profile and attach Patchright over CDP.
 
 Google sign-in rejects Chrome launched by Playwright ("This browser or app may not be
 secure") because of --enable-automation / navigator.webdriver. Launching the real
@@ -21,18 +21,37 @@ def _up():
 
 
 def attach(p):
-    """Return (browser, context). Reuses a Chrome already listening on PORT."""
+    """Return (browser, context, proc). Reuses a Chrome already listening on PORT."""
     proc = None
     if not _up():
-        proc = subprocess.Popen([CHROME, f"--user-data-dir={PROFILE}", f"--remote-debugging-port={PORT}",
-                                 "--no-first-run", "--no-default-browser-check", "--start-maximized", "about:blank"],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            [
+                CHROME,
+                f"--user-data-dir={PROFILE}",
+                f"--remote-debugging-port={PORT}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--start-maximized",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         for _ in range(60):
             if _up():
                 break
             time.sleep(0.5)
     browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
     return browser, browser.contexts[0], proc
+
+
+def fg_page_no_focus(browser, ctx, url="about:blank"):
+    """在 Chrome 窗口内新建前台标签页（visibilityState='visible'），但不把窗口提到最前抢焦点。"""
+    s = browser.new_browser_cdp_session()
+    with ctx.expect_page() as info:
+        s.send("Target.createTarget", {"url": url, "background": False, "newWindow": False})
+    s.detach()
+    return info.value
 
 
 def bg_page(browser, ctx, url="about:blank"):

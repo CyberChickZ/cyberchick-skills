@@ -11,12 +11,14 @@ is never written to the recording, logs or stdout. A screenshot is saved on ever
 """
 import datetime as dt, json, os, sys, time
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from patchright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _config import DATA
-from _browser import attach
+from _browser import attach, fg_page_no_focus
 
+
+SHOTS_ON = os.environ.get("REC_SHOTS") == "1"
 
 RECORDER = r"""
 (() => {
@@ -54,7 +56,18 @@ RECORDER = r"""
             outer: pw(el) ? '' : el.outerHTML.slice(0, 300), ancestors: anc};
   };
   const TOP = window === window.top;
-  const emit = ev => { if (TOP) { window.__rec && window.__rec(ev); } else { try { window.top.postMessage({__recEv: ev}, '*'); } catch (_) {} } };
+  const postLocal = (path, data) => {
+    if (!location.protocol.startsWith('http')) return;
+    try {
+      fetch(path, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(data),
+        keepalive: true
+      }).catch(() => {});
+    } catch (_) {}
+  };
+  const emit = ev => { if (TOP) { postLocal('/__rec_evt', ev); } else { try { window.top.postMessage({__recEv: ev}, '*'); } catch (_) {} } };
   if (TOP && FIRST_WIN) window.addEventListener('message', m => {
     const ev = m.data && m.data.__recEv; if (!ev) return;
     let off = [0, 0];
@@ -63,7 +76,7 @@ RECORDER = r"""
     if (ev.client) { ev.client_in_frame = ev.client; ev.client = [ev.client[0] + off[0], ev.client[1] + off[1]]; }
     if (ev.rect) ev.rect = [ev.rect[0] + off[0], ev.rect[1] + off[1], ev.rect[2], ev.rect[3]];
     if (ev.win) { ev.win.iw = innerWidth; ev.win.ih = innerHeight; }
-    window.__rec && window.__rec(ev);
+    postLocal('/__rec_evt', ev);
   }, true);
   const send = (type, el, extra) => emit({type, url: location.href, t: performance.now() | 0, sel: sel(el), tag: el && el.tagName, text: pw(el) ? '' : txt(el), rect: el ? rect(el) : null, ...geo(), ...extra});
   // 只记用户真实操作：网页脚本 dispatch 的合成事件（如 Workday 点 click_filter 后再模拟点一次按钮）isTrusted=false，跳过
@@ -80,15 +93,14 @@ RECORDER = r"""
   document.addEventListener('focusin', e => send('focus', e.target, {el: info(e.target)}), true);
   // 密码只走这条通道：写进钥匙串，不进录制文件/日志。iframe 只发给同源的顶层页面。
   const secret = el => { if (!pw(el) || !el.value) return; const msg = {host: location.host, value: el.value};
-    if (TOP) { window.__recSecret && window.__recSecret(msg); } else { try { window.top.postMessage({__recSecret: msg}, location.origin); } catch (_) {} } };
+    if (TOP) { postLocal('/__rec_sec', msg); } else { try { window.top.postMessage({__recSecret: msg}, location.origin); } catch (_) {} } };
   document.addEventListener('change', e => secret(e.target), true);
   document.addEventListener('submit', e => { for (const x of e.target.querySelectorAll ? e.target.querySelectorAll('input[type=password]') : []) secret(x); }, true);
   document.addEventListener('keydown', e => { if (e.key === 'Enter') secret(e.target); }, true);
-  if (TOP && FIRST_WIN) window.addEventListener('message', m => { const s = m.data && m.data.__recSecret; if (s && m.origin === location.origin) window.__recSecret && window.__recSecret(s); }, true);
+  if (TOP && FIRST_WIN) window.addEventListener('message', m => { const s = m.data && m.data.__recSecret; if (s && m.origin === location.origin) postLocal('/__rec_sec', s); }, true);
   document.addEventListener('submit', e => send('submit', e.target), true);
   document.addEventListener('paste', e => send('paste', e.target), true);
   if (FIRST_WIN) { window.addEventListener('resize', () => send('resize', document.body), true); window.addEventListener('beforeunload', () => send('unload', document.body), true); }
-  if (FIRST_WIN) { const _open = window.open; window.open = function(u) { send('window_open', document.activeElement, {value: String(u || '')}); return _open.apply(this, arguments); }; }
   send('page_ready', document.body);
 })();
 """
@@ -114,11 +126,13 @@ def main():
             f.write(json.dumps(ev, ensure_ascii=False) + "\n"); return
         f.write(json.dumps(ev, ensure_ascii=False) + "\n"); f.flush()
         print(f"[{ev['type']}] {ev.get('text') or ev.get('value') or ''} @ {ev.get('url','')[:80]}", flush=True)
+
     with sync_playwright() as p:
         browser, ctx, proc = attach(p)
+
         def on_rec(src, ev):
             ev = {**ev, "frame": src["frame"].url[:120]}
-            if ev["type"] == "mousedown" and ev.get("client"):
+            if SHOTS_ON and ev["type"] == "mousedown" and ev.get("client"):
                 state["n"] += 1
                 x, y = ev["client"]; iw, ih = ev["win"]["iw"], ev["win"]["ih"]
                 W, H = 180, 90
@@ -129,10 +143,10 @@ def main():
                     ev["patch"] = str(patch); ev["patch_clip"] = clip
                 except Exception:
                     pass
-            if ev["type"] in ("click", "submit", "keydown") and (ev["type"] != "keydown" or ev.get("key") == "Enter"):
+            if SHOTS_ON and ev["type"] in ("click", "submit", "keydown") and (ev["type"] != "keydown" or ev.get("key") == "Enter"):
                 # 结果/报错一般在动作之后才出现：1.5 秒后再截一张（主循环里执行，回调里不能做耗时调用）
                 state.setdefault("pending", []).append((time.time() + 1.5, src["page"], shots / f"{state['n']:04d}_{ev['type']}_after.png"))
-            if ev["type"] in ("click", "dblclick", "contextmenu", "submit"):
+            if SHOTS_ON and ev["type"] in ("click", "dblclick", "contextmenu", "submit"):
                 png = shots / f"{state['n']:04d}_{ev['type']}_full.png"
                 try:
                     src["page"].screenshot(path=str(png))
@@ -140,7 +154,6 @@ def main():
                 except Exception:
                     pass
             log(ev)
-        ctx.expose_binding("__rec", on_rec)
 
         def on_secret(src, s):
             try:
@@ -151,8 +164,31 @@ def main():
                     log({"type": "secret_saved", "service": svc})
             except Exception as ex:
                 log({"type": "secret_save_failed", "service": f"ai-job-search:{s.get('host')}", "err": type(ex).__name__})
-        ctx.expose_binding("__recSecret", on_secret)
+
+        def handle_rec_route(route):
+            try:
+                ev = route.request.post_data_json
+                if ev:
+                    fr = route.request.frame
+                    on_rec({"frame": fr, "page": fr.page}, ev)
+            except Exception:
+                pass
+            route.fulfill(status=204, body="")
+
+        def handle_sec_route(route):
+            try:
+                s = route.request.post_data_json
+                if s:
+                    fr = route.request.frame
+                    on_secret({"frame": fr, "page": fr.page}, s)
+            except Exception:
+                pass
+            route.fulfill(status=204, body="")
+
+        ctx.route("**/__rec_evt", handle_rec_route)
+        ctx.route("**/__rec_sec", handle_sec_route)
         ctx.add_init_script(RECORDER)
+
         def inject(fr):
             # 跨域 iframe（如 Apple 登录框 idmsa.apple.com）不一定吃到 init script，导航后主动再注一次
             try:
@@ -172,18 +208,27 @@ def main():
             page.on("popup", lambda pop: log({"type": "popup", "opener": page.url, "url": pop.url}))
             page.on("close", lambda pg: log({"type": "page_close", "url": pg.url}))
             page.on("download", lambda dl: log({"type": "download", "url": dl.url, "file": dl.suggested_filename}))
+
         ctx.on("page", lambda pg: (watch(pg), log({"type": "new_page", "url": pg.url})))
         for pg in ctx.pages:
             watch(pg)
-            try: pg.evaluate(RECORDER)
-            except Exception: pass
+            try:
+                pg.evaluate(RECORDER)
+            except Exception:
+                pass
+
         mine = []
         ctx.on("page", lambda pg: mine.append(pg) if any(op in mine for op in [pg.opener()] if op) else None)
         for i, u in enumerate(urls):
             blank = [x for x in ctx.pages if x.url == "about:blank"]
-            pg = blank[0] if blank else ctx.new_page()
-            mine.append(pg)
-            pg.goto(u)
+            if blank:
+                pg = blank[0]
+                mine.append(pg)
+                pg.goto(u)
+            else:
+                pg = fg_page_no_focus(browser, ctx, u)
+                mine.append(pg)
+
         print(f"recording -> {OUT}\n关掉这个标签页（及它弹出的窗口）即停止；Chrome 不会关。", flush=True)
         try:
             # 必须用 Playwright 的等待：time.sleep 期间不会派发浏览器事件（点击、跳转、关页都会丢）
@@ -205,7 +250,6 @@ def main():
                         pass
         except KeyboardInterrupt:
             pass
-        pass  # 不关 Chrome，下一段录制复用同一个窗口
     f.close()
     print(f"saved {OUT}")
 
