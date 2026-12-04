@@ -159,7 +159,8 @@ def main():
     evs = [json.loads(l) for l in open(a.recording) if l.strip()][a.start:a.stop]
     with sync_playwright() as p:
         browser, ctx, proc = attach(p)
-        cur = {"page": ctx.pages[0] if ctx.pages else fg_page_no_focus(browser, ctx)}
+        tabs = [x for x in ctx.pages if x.url.startswith(("http", "about:")) and "/glic" not in x.url]  # 跳过 Chrome 侧栏（Gemini glic）等非标签页
+        cur = {"page": tabs[0] if tabs else fg_page_no_focus(browser, ctx)}
         def alive_pages():
             return [x for x in ctx.pages if not x.is_closed()]
         def on_new(pg):
@@ -170,7 +171,15 @@ def main():
         cur["page"].on("dialog", lambda d: d.accept())
         first = next((e for e in evs if e.get("url", "").startswith("http")), None)
         if first:
-            cur["page"].goto(first["url"])
+            try:
+                cur["page"].goto(first["url"])
+            except Exception as ex:  # 站点首跳重定向（如 Workday /login → /en-US/...）会让 goto 报 ERR_ABORTED，页面其实已在加载
+                if "ERR_ABORTED" not in str(ex):
+                    raise
+                cur["page"].wait_for_timeout(1000)
+                if not cur["page"].url.startswith("http"):
+                    cur["page"].goto(first["url"], wait_until="domcontentloaded")
+                cur["page"].wait_for_load_state("domcontentloaded")
         last_t = None
         last_ty = None
         last_md = None
