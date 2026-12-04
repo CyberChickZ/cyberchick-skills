@@ -11,11 +11,11 @@ automatically by record_login.py).
 import argparse, json, re, sys, time
 from pathlib import Path
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright
+from patchright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _config import DATA
-from _browser import attach
+from _browser import attach, fg_page_no_focus
 
 SPECIAL = {"Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"}
 
@@ -159,7 +159,7 @@ def main():
     evs = [json.loads(l) for l in open(a.recording) if l.strip()][a.start:a.stop]
     with sync_playwright() as p:
         browser, ctx, proc = attach(p)
-        cur = {"page": ctx.pages[0] if ctx.pages else ctx.new_page()}
+        cur = {"page": ctx.pages[0] if ctx.pages else fg_page_no_focus(browser, ctx)}
         def alive_pages():
             return [x for x in ctx.pages if not x.is_closed()]
         def on_new(pg):
